@@ -1083,18 +1083,46 @@ impl TerminalView {
                 Some(w) => w,
                 None => return glib::Propagation::Proceed,
             };
-            let (term_for_scroll, pty_for_scroll) = {
+            let (term_for_scroll, pty_for_scroll, last_pos) = {
                 let inner_guard = w.imp().inner.borrow();
                 match inner_guard.as_ref() {
-                    Some(i) => (i.terminal.clone(), i.pty.clone()),
+                    Some(i) => (
+                        i.terminal.clone(),
+                        i.pty.clone(),
+                        *i.last_mouse_pos.borrow(),
+                    ),
                     None => return glib::Propagation::Proceed,
                 }
             };
+
+            // Resolve pointer cell before locking `terminal` (pixel_to_cell locks terminal).
+            let pointer_cell = last_pos
+                .and_then(|(x, y)| w.pixel_to_cell(x, y))
+                .unwrap_or((0, 0));
 
             let mut term = match term_for_scroll.lock() {
                 Ok(t) => t,
                 Err(_) => return glib::Propagation::Proceed,
             };
+
+            // If xterm mouse reporting is active (e.g. tmux with `mouse on`, vim, htop, btop):
+            // Forward mouse wheel events (button 64/65) to the PTY unless Shift bypasses it.
+            if term.is_mouse_reporting_active() && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+                if dy == 0.0 {
+                    return glib::Propagation::Stop;
+                }
+                let scroll_up = dy < 0.0;
+                if let Some(seq) = term.encode_mouse_wheel(scroll_up, pointer_cell.0, pointer_cell.1) {
+                    let steps = (dy.abs().round() as usize).clamp(1, 5);
+                    drop(term);
+                    if let Ok(pty) = pty_for_scroll.lock() {
+                        for _ in 0..steps {
+                            let _ = pty.write_all(&seq);
+                        }
+                    }
+                }
+                return glib::Propagation::Stop;
+            }
 
             // If alternate screen is active (vim, less, htop, nano):
             // Send Up/Down arrow sequences to the child process

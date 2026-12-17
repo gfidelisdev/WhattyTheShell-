@@ -19,6 +19,18 @@ pub struct Cursor {
     pending_wrap: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MouseTrackingMode {
+    #[default]
+    None,
+    /// DECSET 1000: X11 normal tracking (button press/release and wheel).
+    Normal,
+    /// DECSET 1002: Button-event tracking (press/release, wheel, and drag).
+    ButtonEvent,
+    /// DECSET 1003: Any-event tracking (all motion, press/release, and wheel).
+    AnyEvent,
+}
+
 /// Everything except the parser, so the parser can borrow it mutably.
 pub struct TermState {
     primary: Grid,
@@ -32,6 +44,8 @@ pub struct TermState {
     autowrap: bool,
     pub app_cursor_keys: bool,
     pub bracketed_paste: bool,
+    pub mouse_tracking: MouseTrackingMode,
+    pub sgr_mouse_mode: bool,
     pub title: String,
     /// Bytes the terminal must send back to the PTY (e.g. DSR replies).
     responses: Vec<u8>,
@@ -66,6 +80,8 @@ impl Terminal {
                 autowrap: true,
                 app_cursor_keys: false,
                 bracketed_paste: false,
+                mouse_tracking: MouseTrackingMode::None,
+                sgr_mouse_mode: false,
                 title: String::new(),
                 responses: Vec::new(),
                 dirty: true,
@@ -88,6 +104,28 @@ impl Terminal {
 
     pub fn is_alt_active(&self) -> bool {
         self.state.alt_active
+    }
+
+    pub fn is_mouse_reporting_active(&self) -> bool {
+        self.state.mouse_tracking != MouseTrackingMode::None
+    }
+
+    /// Encode a mouse wheel event for the PTY when xterm mouse tracking is active.
+    /// `row` and `col` are 0-based viewport coordinates.
+    pub fn encode_mouse_wheel(&self, scroll_up: bool, row: usize, col: usize) -> Option<Vec<u8>> {
+        if self.state.mouse_tracking == MouseTrackingMode::None {
+            return None;
+        }
+        let cb: u8 = if scroll_up { 64 } else { 65 };
+        let cx = col.saturating_add(1);
+        let cy = row.saturating_add(1);
+        if self.state.sgr_mouse_mode {
+            Some(format!("\x1b[<{cb};{cx};{cy}M").into_bytes())
+        } else {
+            let x_byte = 32u8.saturating_add(cx.min(223) as u8);
+            let y_byte = 32u8.saturating_add(cy.min(223) as u8);
+            Some(vec![0x1b, b'[', b'M', 32 + cb, x_byte, y_byte])
+        }
     }
 
     /// Scroll display viewport up (positive delta = older history) or down (negative delta).
@@ -253,6 +291,28 @@ impl TermState {
             (true, 7) => self.autowrap = on,
             (true, 25) => self.cursor_visible = on,
             (true, 47) | (true, 1047) | (true, 1049) => self.set_alt_screen(on),
+            (true, 1000) => {
+                if on {
+                    self.mouse_tracking = MouseTrackingMode::Normal;
+                } else if self.mouse_tracking == MouseTrackingMode::Normal {
+                    self.mouse_tracking = MouseTrackingMode::None;
+                }
+            }
+            (true, 1002) => {
+                if on {
+                    self.mouse_tracking = MouseTrackingMode::ButtonEvent;
+                } else if self.mouse_tracking == MouseTrackingMode::ButtonEvent {
+                    self.mouse_tracking = MouseTrackingMode::None;
+                }
+            }
+            (true, 1003) => {
+                if on {
+                    self.mouse_tracking = MouseTrackingMode::AnyEvent;
+                } else if self.mouse_tracking == MouseTrackingMode::AnyEvent {
+                    self.mouse_tracking = MouseTrackingMode::None;
+                }
+            }
+            (true, 1006) => self.sgr_mouse_mode = on,
             (true, 1048) => {
                 if on { self.saved_cursor = Some(self.cursor) } else if let Some(c) = self.saved_cursor { self.cursor = c }
             }
@@ -1097,5 +1157,44 @@ mod tests {
         t.advance(b"\x1b[1;1Ha\x1b[3b");
         assert_eq!(t.grid().lines[0][3].c, 'a');
         assert_eq!(t.state.cursor.col, 4);
+    }
+
+    #[test]
+    fn test_mouse_reporting_and_wheel_encoding() {
+        let mut t = Terminal::new(80, 24);
+        assert!(!t.is_mouse_reporting_active());
+        assert_eq!(t.encode_mouse_wheel(true, 4, 9), None);
+
+        // X11 normal tracking (1000) without SGR
+        t.advance(b"\x1b[?1000h");
+        assert!(t.is_mouse_reporting_active());
+        assert_eq!(
+            t.encode_mouse_wheel(true, 4, 9),
+            Some(vec![0x1b, b'[', b'M', 32 + 64, 32 + 10, 32 + 5])
+        );
+        assert_eq!(
+            t.encode_mouse_wheel(false, 4, 9),
+            Some(vec![0x1b, b'[', b'M', 32 + 65, 32 + 10, 32 + 5])
+        );
+
+        // Upgrade to button-event (1002) + SGR (1006), like tmux `set -g mouse on`
+        t.advance(b"\x1b[?1002h\x1b[?1006h");
+        assert_eq!(
+            t.encode_mouse_wheel(true, 4, 9),
+            Some(b"\x1b[<64;10;5M".to_vec())
+        );
+        assert_eq!(
+            t.encode_mouse_wheel(false, 0, 0),
+            Some(b"\x1b[<65;1;1M".to_vec())
+        );
+
+        // Disabling 1000 while 1002 is active must not clobber 1002
+        t.advance(b"\x1b[?1000l");
+        assert!(t.is_mouse_reporting_active());
+
+        // Disabling 1002 and 1006 turns mouse reporting off
+        t.advance(b"\x1b[?1002l\x1b[?1006l");
+        assert!(!t.is_mouse_reporting_active());
+        assert_eq!(t.encode_mouse_wheel(true, 0, 0), None);
     }
 }

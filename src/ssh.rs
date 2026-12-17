@@ -1262,7 +1262,7 @@ pub fn build_remote_bootstrap_script(priority: &[MultiplexerKind]) -> String {
             "printf \"Select option [1]: \" >/dev/tty; ",
             "IFS= read -r choice </dev/tty || exit 0; ",
             "case \"$choice\" in \"\"|1) ",
-            "if [ \"$primary\" = \"tmux\" ]; then exec tmux new-session; else exec screen; fi ;; ",
+            "if [ \"$primary\" = \"tmux\" ]; then exec tmux new-session \";\" set-option -g mouse on; else exec screen; fi ;; ",
             "2) exec \"${SHELL:-/bin/sh}\" -l ;; ",
             "*) echo \"Invalid selection.\" >/dev/tty ;; ",
             "esac; done; ",
@@ -1289,7 +1289,7 @@ pub fn build_remote_bootstrap_script(priority: &[MultiplexerKind]) -> String {
         "[Nn]) printf \"Session name (leave blank for default): \" >/dev/tty; ",
         "IFS= read -r sname </dev/tty || exit 0; ",
         "if [ \"$primary\" = \"tmux\" ]; then ",
-        "if [ -n \"$sname\" ]; then exec tmux new-session -s \"$sname\"; else exec tmux new-session; fi; ",
+        "if [ -n \"$sname\" ]; then exec tmux new-session -s \"$sname\" \";\" set-option -g mouse on; else exec tmux new-session \";\" set-option -g mouse on; fi; ",
         "else ",
         "if [ -n \"$sname\" ]; then exec screen -S \"$sname\"; else exec screen; fi; ",
         "fi ;; ",
@@ -1298,7 +1298,7 @@ pub fn build_remote_bootstrap_script(priority: &[MultiplexerKind]) -> String {
         "picked=$(printf \"%s\" \"$rows\" | sed -n \"${choice}p\"); ",
         "kind=${picked%%|*}; rest=${picked#*|}; target=${rest#*|}; ",
         "case \"$kind\" in ",
-        "tmux) exec tmux attach-session -t \"=$target\" ;; ",
+        "tmux) tmux set-option -g mouse on 2>/dev/null; tmux set-option -t \"=$target\" mouse on 2>/dev/null; exec tmux attach-session -t \"=$target\" ;; ",
         "screen) exec screen -d -r \"$target\" ;; ",
         "esac; ",
         "else echo \"Invalid selection.\" >/dev/tty; fi ;; ",
@@ -1555,7 +1555,9 @@ mod tests {
         let script =
             build_remote_bootstrap_script(&[MultiplexerKind::Tmux, MultiplexerKind::Screen]);
         assert!(script.contains("for m in tmux screen;"));
-        assert!(script.contains("tmux attach-session -t \"=$target\""));
+        assert!(script.contains("tmux new-session \";\" set-option -g mouse on"));
+        assert!(script.contains("tmux new-session -s \"$sname\" \";\" set-option -g mouse on"));
+        assert!(script.contains("tmux set-option -g mouse on 2>/dev/null; tmux set-option -t \"=$target\" mouse on 2>/dev/null; exec tmux attach-session -t \"=$target\""));
         assert!(script.contains("screen -d -r \"$target\""));
     }
 

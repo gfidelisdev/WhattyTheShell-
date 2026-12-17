@@ -45,8 +45,10 @@ else
   exit 1
 fi
 
-cp "$SRC_BIN" "$BINDIR/whatty"
-chmod 755 "$BINDIR/whatty"
+# Atomic replace via temp file + mv so installing works even while `whatty` is running (avoids ETXTBSY)
+cp "$SRC_BIN" "$BINDIR/whatty.tmp"
+chmod 755 "$BINDIR/whatty.tmp"
+mv -f "$BINDIR/whatty.tmp" "$BINDIR/whatty"
 
 # 3. Create command aliases
 ALIASES="whatyy whattytheshell whattheshell wts WhattyTheShell"
