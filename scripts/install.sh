@@ -99,7 +99,23 @@ elif [ -f "$SCRIPT_DIR/assets/io.github.whattytheshell.metainfo.xml" ]; then
   chmod 644 "$METAINFO_DIR/io.github.whattytheshell.metainfo.xml"
 fi
 
-# 7. Install uninstaller copy
+# 7. Install Nautilus context menu extension (GNOME Files)
+NAUTILUS_EXT_DIR="$DATADIR/nautilus-python/extensions"
+SRC_NAUTILUS_EXT=""
+if [ -f "$SCRIPT_DIR/share/nautilus-python/extensions/whattytheshell_nautilus.py" ]; then
+  SRC_NAUTILUS_EXT="$SCRIPT_DIR/share/nautilus-python/extensions/whattytheshell_nautilus.py"
+elif [ -f "$SCRIPT_DIR/assets/nautilus/whattytheshell_nautilus.py" ]; then
+  SRC_NAUTILUS_EXT="$SCRIPT_DIR/assets/nautilus/whattytheshell_nautilus.py"
+elif [ -f "$SCRIPT_DIR/../assets/nautilus/whattytheshell_nautilus.py" ]; then
+  SRC_NAUTILUS_EXT="$SCRIPT_DIR/../assets/nautilus/whattytheshell_nautilus.py"
+fi
+if [ -n "$SRC_NAUTILUS_EXT" ]; then
+  mkdir -p "$NAUTILUS_EXT_DIR"
+  cp "$SRC_NAUTILUS_EXT" "$NAUTILUS_EXT_DIR/whattytheshell_nautilus.py"
+  chmod 644 "$NAUTILUS_EXT_DIR/whattytheshell_nautilus.py"
+fi
+
+# 8. Install uninstaller copy
 if [ -f "$SCRIPT_DIR/uninstall.sh" ]; then
   cp "$SCRIPT_DIR/uninstall.sh" "$META_DIR/uninstall.sh"
   chmod 755 "$META_DIR/uninstall.sh"
@@ -118,6 +134,9 @@ echo "==> Installation complete!"
 echo "    Main command: $BINDIR/whatty"
 echo "    Aliases:      whatyy, whattytheshell, whattheshell, wts, WhattyTheShell"
 echo "    Desktop icon: Added to application menu as 'WhattyTheShell!'"
+if [ -f "$DATADIR/nautilus-python/extensions/whattytheshell_nautilus.py" ]; then
+  echo "    Nautilus ext: Installed 'Abrir com WTS!' (restart Nautilus with 'nautilus -q' to load)"
+fi
 if [ "$(id -u)" -ne 0 ]; then
   case ":$PATH:" in
     *:"$BINDIR":*) ;;

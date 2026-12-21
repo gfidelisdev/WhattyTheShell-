@@ -24,9 +24,10 @@ for cmd in $COMMANDS; do
   fi
 done
 
-# 2. Remove desktop file and AppStream metadata
+# 2. Remove desktop file, AppStream metadata, and Nautilus extension
 rm -f "$APPDIR/io.github.whattytheshell.desktop"
 rm -f "$DATADIR/metainfo/io.github.whattytheshell.metainfo.xml"
+rm -f "$DATADIR/nautilus-python/extensions/whattytheshell_nautilus.py"
 
 # 3. Remove icons
 for size in 16 24 32 48 64 128 256 512; do

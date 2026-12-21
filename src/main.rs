@@ -73,6 +73,41 @@ fn show_ssh_error_dialog(parent: &ApplicationWindow, message: &str) {
     err_win.present();
 }
 
+#[derive(Clone)]
+struct ActiveWindowState {
+    window: ApplicationWindow,
+    notebook: gtk4::Notebook,
+    create_tab: std::rc::Rc<dyn Fn(&gtk4::Notebook, &ApplicationWindow, LaunchTarget)>,
+}
+
+fn resolve_open_directory(file: &gtk4::gio::File) -> Option<std::path::PathBuf> {
+    let path = file.path()?;
+    if path.is_dir() {
+        Some(path)
+    } else if path.exists() {
+        path.parent().map(|p| p.to_path_buf())
+    } else {
+        None
+    }
+}
+
+fn focus_active_terminal(window: &ApplicationWindow, notebook: &gtk4::Notebook) {
+    let nb_for_focus = notebook.clone();
+    let win_for_focus = window.clone();
+    glib::idle_add_local_once(move || {
+        let current_idx = nb_for_focus.current_page().unwrap_or(0);
+        if let Some(active_tab) = nb_for_focus.nth_page(Some(current_idx)) {
+            if let Some(focused) = split::find_focused_terminal(&active_tab) {
+                focused.grab_focus();
+                gtk4::prelude::RootExt::set_focus(&win_for_focus, Some(&focused));
+            } else {
+                active_tab.grab_focus();
+                gtk4::prelude::RootExt::set_focus(&win_for_focus, Some(&active_tab));
+            }
+        }
+    });
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--ssh-askpass")
         || (std::env::var_os("WHATTY_SSH_ASKPASS_SOCKET").is_some()
@@ -82,9 +117,10 @@ fn main() {
         ssh::run_askpass_client_and_exit();
     }
 
-    // Initialise GTK application
+    // Initialise GTK application (single-instance via D-Bus, supports opening folders/URIs)
     let app = Application::builder()
         .application_id("io.github.whattytheshell")
+        .flags(gtk4::gio::ApplicationFlags::HANDLES_OPEN)
         .build();
 
     // Load user configuration
@@ -100,12 +136,74 @@ fn main() {
     let askpass_broker = ssh::AskpassBroker::start()
         .map_err(|e| eprintln!("[Whatty] Failed to start SSH askpass broker: {e}"))
         .ok();
+    let active_window: std::rc::Rc<std::cell::RefCell<Option<ActiveWindowState>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(None));
 
-    app.connect_activate(move |app| {
+    let ensure_window = {
         let config_manager = config_manager.clone();
-        let mut theme_manager = theme_manager.clone();
+        let theme_manager = theme_manager.clone();
         let askpass_broker = askpass_broker.clone();
+        let active_window = active_window.clone();
+        std::rc::Rc::new(move |app: &Application| -> ActiveWindowState {
+            if let Some(existing) = active_window.borrow().clone() {
+                return existing;
+            }
+            let state = build_window(
+                app,
+                config_manager.clone(),
+                theme_manager.clone(),
+                askpass_broker.clone(),
+                active_window.clone(),
+            );
+            *active_window.borrow_mut() = Some(state.clone());
+            state
+        })
+    };
 
+    {
+        let ensure_window = ensure_window.clone();
+        app.connect_activate(move |app| {
+            let state = ensure_window(app);
+            state.window.present();
+            focus_active_terminal(&state.window, &state.notebook);
+        });
+    }
+
+    {
+        let ensure_window = ensure_window.clone();
+        app.connect_open(move |app, files, _hint| {
+            let state = ensure_window(app);
+            let mut opened_any = false;
+            for file in files {
+                if let Some(dir) = resolve_open_directory(file) {
+                    (state.create_tab)(
+                        &state.notebook,
+                        &state.window,
+                        LaunchTarget::Local {
+                            cwd: Some(dir),
+                            title: None,
+                        },
+                    );
+                    opened_any = true;
+                }
+            }
+            let _ = opened_any;
+            state.window.present();
+            focus_active_terminal(&state.window, &state.notebook);
+        });
+    }
+
+    // Run the GTK main loop
+    app.run();
+}
+
+fn build_window(
+    app: &Application,
+    config_manager: std::rc::Rc<std::cell::RefCell<ConfigManager>>,
+    mut theme_manager: ThemeManager,
+    askpass_broker: Option<ssh::AskpassBroker>,
+    active_window: std::rc::Rc<std::cell::RefCell<Option<ActiveWindowState>>>,
+) -> ActiveWindowState {
         // Register local icon search paths if running from source tree or unpacked directory
         if let Some(display) = gtk4::gdk::Display::default() {
             let icon_theme = gtk4::IconTheme::for_display(&display);
@@ -2064,27 +2162,16 @@ fn main() {
 
         window.set_child(Some(&container));
 
-        // Show window and immediately give keyboard focus to the active terminal
-        window.present();
-
-        let nb_for_focus = tab_group.widget().clone();
-        let win_for_focus = window.clone();
-        glib::idle_add_local_once(move || {
-            let current_idx = nb_for_focus.current_page().unwrap_or(0);
-            if let Some(active_tab) = nb_for_focus.nth_page(Some(current_idx)) {
-                if let Some(focused) = split::find_focused_terminal(&active_tab) {
-                    focused.grab_focus();
-                    gtk4::prelude::RootExt::set_focus(&win_for_focus, Some(&focused));
-                } else {
-                    active_tab.grab_focus();
-                    gtk4::prelude::RootExt::set_focus(&win_for_focus, Some(&active_tab));
-                }
-            }
+        let active_window_for_destroy = active_window.clone();
+        window.connect_destroy(move |_| {
+            *active_window_for_destroy.borrow_mut() = None;
         });
-    });
 
-    // Run the GTK main loop
-    app.run();
+        ActiveWindowState {
+            window,
+            notebook: tab_group.widget().clone(),
+            create_tab,
+        }
 }
 
 /// Helper to check if pointer coordinates (px, py) are located within the tab bar area of the notebook.
